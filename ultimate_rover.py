@@ -5,15 +5,33 @@ import signal
 import sys
 
 # ==========================================
-#      1. HARDWARE CONFIGURATION
+#      1. AUTO-DETECT CONTROLLER
+# ==========================================
+def get_controller_path():
+    print("Scanning for devices...")
+    try:
+        devices = [evdev.InputDevice(path) for path in evdev.list_devices()]
+        for device in devices:
+            # Check for common names of your controller
+            if any(name in device.name for name in ["Xbox", "G325", "Gamepad", "Ant Esports"]):
+                print(f"✅ FOUND: {device.name} at {device.path}")
+                return device.path
+    except Exception as e:
+        print(f"Scan Error: {e}")
+    return None
+
+CONTROLLER_PATH = get_controller_path()
+
+if CONTROLLER_PATH is None:
+    print("❌ ERROR: No controller found! Is it paired?")
+    print("Try running: sudo bluetoothctl -> connect <MAC_ADDRESS>")
+    sys.exit(1)
+
+# ==========================================
+#      2. HARDWARE SETUP
 # ==========================================
 
-# CONTROLLER PATH
-# Run 'ls /dev/input/' to verify if it's event2, event3, etc.
-CONTROLLER_PATH = "/dev/input/event3"
-
 # --- DRIVER 1: WHEELS (With Speed Control) ---
-# We use a custom Robot setup to include the Enable Pins (PWM)
 class SpeedControlledRobot(Robot):
     def __init__(self, left, right, pwm_left, pwm_right):
         super().__init__(left=left, right=right)
@@ -27,11 +45,10 @@ class SpeedControlledRobot(Robot):
         self.pwm_l.value = speed
         self.pwm_r.value = speed
 
-# GPIO Pins from The Table
-# Left: 17/27, Right: 22/23. ENA: 4, ENB: 25
+# Pins: Left(17,27, ENA=4) | Right(22,23, ENB=25)
 rover = SpeedControlledRobot(left=(17, 27), right=(22, 23), pwm_left=4, pwm_right=25)
 
-# --- DRIVER 2: ARM & CLAW (Simple Control) ---
+# --- DRIVER 2: ARM & CLAW ---
 # Arm (Motor C): 5, 6
 arm = Motor(forward=5, backward=6)
 
@@ -39,7 +56,7 @@ arm = Motor(forward=5, backward=6)
 claw = Motor(forward=13, backward=26)
 
 # ==========================================
-#      2. MAIN LOGIC
+#      3. MAIN CONTROL LOOP
 # ==========================================
 
 def signal_handler(sig, frame):
@@ -56,24 +73,24 @@ def map_axis(value, deadzone=4000):
     center = 32768
     if abs(value - center) < deadzone:
         return 0
-    return -((value - center) / 32768.0) # Invert for Up=Positive
+    return -((value - center) / 32768.0) # Invert so Up is Positive
 
-print(f"Connecting to Controller at {CONTROLLER_PATH}...")
+print(f"🚀 SYSTEM READY. Connected to {CONTROLLER_PATH}")
+print("🎮 CONTROLS:")
+print("   LEFT STICK  -> Drive")
+print("   RIGHT STICK -> Arm (Up/Down) & Claw (Left/Right)")
+print("   BUTTON A    -> Toggle Turbo Mode")
 
 try:
     gamepad = InputDevice(CONTROLLER_PATH)
-    print(f"SUCCESS: Connected to {gamepad.name}")
-    print(">>> LEFT STICK: Drive (Speed Controlled)")
-    print(">>> RIGHT STICK: Arm & Claw")
-    print(">>> BUTTON A: Turbo Mode (Toggle)")
-
-    speed_multiplier = 0.5  # Start at 50% max speed
+    speed_multiplier = 0.5  # Start safe (50% speed)
 
     for event in gamepad.read_loop():
+        
         # --- BUTTONS ---
         if event.type == ecodes.EV_KEY:
+            # Button A (BTN_SOUTH) toggles speed
             if event.code == ecodes.BTN_SOUTH and event.value == 1:
-                # Toggle Speed
                 if speed_multiplier == 0.5:
                     speed_multiplier = 1.0
                     print("!!! TURBO MODE (100%) !!!")
@@ -84,41 +101,32 @@ try:
 
         # --- JOYSTICKS ---
         if event.type == ecodes.EV_ABS:
-            # LEFT STICK (Drive)
+            
+            # LEFT STICK: Drive
             if event.code == ecodes.ABS_Y:
                 speed = map_axis(event.value)
-                # Tank drive logic or simple Forward/Back?
-                # Let's do simple Forward/Back for Left Stick Y
-                if speed > 0:
-                    rover.forward(speed)
-                elif speed < 0:
-                    rover.backward(abs(speed))
-                else:
-                    rover.stop()
+                if speed > 0: rover.forward(speed)
+                elif speed < 0: rover.backward(abs(speed))
+                else: rover.stop()
 
             elif event.code == ecodes.ABS_X:
                 turn = map_axis(event.value)
-                if turn > 0:
-                    rover.right(turn)
-                elif turn < 0:
-                    rover.left(abs(turn))
-                
-            # RIGHT STICK (Arm & Claw)
-            # Y-Axis -> Arm (Motor C)
-            if event.code in [ecodes.ABS_RY, ecodes.ABS_RZ]:
+                if turn > 0: rover.right(turn)
+                elif turn < 0: rover.left(abs(turn))
+
+            # RIGHT STICK: Arm & Claw
+            elif event.code in [ecodes.ABS_RY, ecodes.ABS_RZ]: # Arm
                 arm_val = map_axis(event.value)
                 if arm_val > 0: arm.forward(arm_val)
                 elif arm_val < 0: arm.backward(abs(arm_val))
                 else: arm.stop()
             
-            # X-Axis -> Claw (Motor D)
-            elif event.code == ecodes.ABS_RX:
+            elif event.code == ecodes.ABS_RX: # Claw
                 claw_val = map_axis(event.value)
                 if claw_val > 0: claw.forward(claw_val)
                 elif claw_val < 0: claw.backward(abs(claw_val))
                 else: claw.stop()
 
-except FileNotFoundError:
-    print(f"ERROR: Controller missing at {CONTROLLER_PATH}")
 except Exception as e:
-    print(f"Error: {e}")
+    print(f"CRITICAL ERROR: {e}")
+    rover.stop()
